@@ -123,6 +123,19 @@ describe('worker', () => {
 		expect(data.entitledAt).toBeGreaterThanOrEqual(now);
 		expect(data.entitledAt).toBeLessThan(now + 60);
 	});
+
+	it('caps a stored entitlement from the future when a device registers', async () => {
+		const account = 'd'.repeat(32);
+		const now = Math.floor(Date.now() / 1000);
+
+		await env.STORE.put(account, JSON.stringify({ devices: ['phone'], entitledAt: now + 86400 * 365 }));
+
+		expect(await register(account, 'phone', now)).toBe(200);
+
+		const data = await env.STORE.get(account, { type: 'json' });
+		expect(data.entitledAt).toBeGreaterThanOrEqual(now);
+		expect(data.entitledAt).toBeLessThan(now + 60);
+	});
 });
 
 describe('buildNotificationPayload', () => {

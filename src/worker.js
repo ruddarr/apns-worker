@@ -139,7 +139,7 @@ async function registerDevice(env, payload) {
   const now = Math.floor(Date.now() / 1000)
   const devices = new Set(data.devices)
   const deviceRegistered = devices.has(payload.token)
-  const entitledAt = Math.max(data.entitledAt ?? 0, Math.min(payload.entitledAt ?? 0, now))
+  const entitledAt = Math.min(Math.max(data.entitledAt ?? 0, payload.entitledAt ?? 0), now)
   const entitledAtChanged = data.entitledAt !== entitledAt
 
   if (! deviceRegistered || entitledAtChanged) {
