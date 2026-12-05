@@ -136,15 +136,17 @@ async function registerDevice(env, payload) {
     data = { devices: [] }
   }
 
+  const now = Math.floor(Date.now() / 1000)
   const devices = new Set(data.devices)
   const deviceRegistered = devices.has(payload.token)
-  const entitledAtChanged = data.entitledAt !== payload.entitledAt
+  const entitledAt = Math.min(Math.max(data.entitledAt ?? 0, payload.entitledAt ?? 0), now)
+  const entitledAtChanged = data.entitledAt !== entitledAt
 
   if (! deviceRegistered || entitledAtChanged) {
     devices.add(payload.token)
 
-    data.seenAt = Math.floor(Date.now() / 1000)
-    data.entitledAt = payload.entitledAt
+    data.seenAt = now
+    data.entitledAt = entitledAt
     data.devices = Array.from(devices)
 
     await env.STORE.put(payload.account, JSON.stringify(data))

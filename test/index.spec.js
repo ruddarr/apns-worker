@@ -82,6 +82,60 @@ describe('worker', () => {
 		expect(status).toBe(410);
 		expect(body.message).toBe('webhook URL expired');
 	});
+
+	async function register(account, token, entitledAt) {
+		const key = await crypto.subtle.importKey('raw', new TextEncoder().encode('secret'), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+		const mac = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(`${account}:${token}`));
+		const signature = btoa(String.fromCharCode(...new Uint8Array(mac)));
+
+		const request = new Request('http://example.com/register', {
+			method: 'POST',
+			body: JSON.stringify({ account, token, entitledAt, signature }),
+			headers: { 'content-type': 'application/json' },
+		});
+
+		const ctx = createExecutionContext();
+		const response = await worker.fetch(request, { ...env, WEBHOOK_SECRET: 'secret' }, ctx);
+		await waitOnExecutionContext(ctx);
+
+		return response.status;
+	}
+
+	it('keeps the newest entitlement when another device registers an older one', async () => {
+		const account = 'b'.repeat(32);
+		const now = Math.floor(Date.now() / 1000);
+
+		expect(await register(account, 'phone', now - 86400)).toBe(201);
+		expect(await register(account, 'tablet', now - 86400 * 60)).toBe(201);
+
+		const data = await env.STORE.get(account, { type: 'json' });
+		expect(data.entitledAt).toBe(now - 86400);
+		expect(data.devices).toEqual(['phone', 'tablet']);
+	});
+
+	it('caps an entitlement from the future at the current time', async () => {
+		const account = 'c'.repeat(32);
+		const now = Math.floor(Date.now() / 1000);
+
+		expect(await register(account, 'phone', now + 86400 * 365)).toBe(201);
+
+		const data = await env.STORE.get(account, { type: 'json' });
+		expect(data.entitledAt).toBeGreaterThanOrEqual(now);
+		expect(data.entitledAt).toBeLessThan(now + 60);
+	});
+
+	it('caps a stored entitlement from the future when a device registers', async () => {
+		const account = 'd'.repeat(32);
+		const now = Math.floor(Date.now() / 1000);
+
+		await env.STORE.put(account, JSON.stringify({ devices: ['phone'], entitledAt: now + 86400 * 365 }));
+
+		expect(await register(account, 'phone', now)).toBe(200);
+
+		const data = await env.STORE.get(account, { type: 'json' });
+		expect(data.entitledAt).toBeGreaterThanOrEqual(now);
+		expect(data.entitledAt).toBeLessThan(now + 60);
+	});
 });
 
 describe('buildNotificationPayload', () => {
