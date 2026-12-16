@@ -27,7 +27,7 @@ export default Sentry.withSentry(
     console.info('Payload: ' + JSON.stringify(payload).replace(/\\/g, ''))
 
     if (url.pathname == '/register') {
-      return registerDevice(env, payload)
+      return registerDevice(env, payload, headers.get('user-agent'))
     }
 
     if (url.pathname.startsWith('/push/test') && payload.eventType == 'Test') {
@@ -122,7 +122,7 @@ function daysSince(timestamp) {
   )
 }
 
-async function registerDevice(env, payload) {
+async function registerDevice(env, payload, userAgent) {
   const message = `${payload.account}:${payload.token}`
   const validSignature = await verifySignature(env, payload.signature, message)
 
@@ -139,18 +139,25 @@ async function registerDevice(env, payload) {
   const now = Math.floor(Date.now() / 1000)
   const devices = new Set(data.devices)
   const deviceRegistered = devices.has(payload.token)
-  const entitledAt = Math.min(Math.max(data.entitledAt ?? 0, payload.entitledAt ?? 0), now)
-  const entitledAtChanged = data.entitledAt !== entitledAt
 
-  if (! deviceRegistered || entitledAtChanged) {
-    devices.add(payload.token)
+  devices.add(payload.token)
 
-    data.seenAt = now
-    data.entitledAt = entitledAt
-    data.devices = Array.from(devices)
+  data.seenAt = now
+  data.entitledAt = Math.min(Math.max(data.entitledAt ?? 0, payload.entitledAt ?? 0), now)
+  data.devices = Array.from(devices)
 
-    await env.STORE.put(payload.account, JSON.stringify(data))
+  // what each device last sent, to tell a device that stopped registering
+  // from one that registers with an old `entitledAt` when debugging a 402
+  data.registrations = {
+    ...data.registrations,
+    [payload.token]: {
+      registeredAt: now,
+      entitledAt: payload.entitledAt ?? null,
+      userAgent: userAgent?.slice(0, 200) ?? null,
+    },
   }
+
+  await env.STORE.put(payload.account, JSON.stringify(data))
 
   return statusResponse(deviceRegistered ? 200 : 201)
 }
@@ -167,6 +174,7 @@ async function deregisterDevice(account, token, env) {
   if (devices.has(token)) {
     devices.delete(token)
     data.devices = Array.from(devices)
+    delete data.registrations?.[token]
 
     await env.STORE.put(account, JSON.stringify(data))
   }

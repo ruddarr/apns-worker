@@ -83,7 +83,7 @@ describe('worker', () => {
 		expect(body.message).toBe('webhook URL expired');
 	});
 
-	async function register(account, token, entitledAt) {
+	async function register(account, token, entitledAt, userAgent = 'Ruddarr/1 CFNetwork/1 Darwin/1') {
 		const key = await crypto.subtle.importKey('raw', new TextEncoder().encode('secret'), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
 		const mac = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(`${account}:${token}`));
 		const signature = btoa(String.fromCharCode(...new Uint8Array(mac)));
@@ -91,7 +91,7 @@ describe('worker', () => {
 		const request = new Request('http://example.com/register', {
 			method: 'POST',
 			body: JSON.stringify({ account, token, entitledAt, signature }),
-			headers: { 'content-type': 'application/json' },
+			headers: { 'content-type': 'application/json', 'user-agent': userAgent },
 		});
 
 		const ctx = createExecutionContext();
@@ -135,6 +135,37 @@ describe('worker', () => {
 		const data = await env.STORE.get(account, { type: 'json' });
 		expect(data.entitledAt).toBeGreaterThanOrEqual(now);
 		expect(data.entitledAt).toBeLessThan(now + 60);
+	});
+	it('records what each device sent when it registered', async () => {
+		const account = 'e'.repeat(32);
+		const now = Math.floor(Date.now() / 1000);
+
+		expect(await register(account, 'phone', now - 86400, 'Ruddarr/1100 CFNetwork/3826 Darwin/25.1.0')).toBe(201);
+		expect(await register(account, 'tablet', now - 86400 * 60, 'Ruddarr/1000 CFNetwork/3800 Darwin/25.0.0')).toBe(201);
+
+		const data = await env.STORE.get(account, { type: 'json' });
+		expect(data.entitledAt).toBe(now - 86400);
+		expect(data.registrations.phone).toMatchObject({ entitledAt: now - 86400, userAgent: 'Ruddarr/1100 CFNetwork/3826 Darwin/25.1.0' });
+		expect(data.registrations.tablet).toMatchObject({ entitledAt: now - 86400 * 60, userAgent: 'Ruddarr/1000 CFNetwork/3800 Darwin/25.0.0' });
+		expect(data.registrations.tablet.registeredAt).toBeGreaterThanOrEqual(now);
+	});
+
+	it('records a registration that changes nothing else', async () => {
+		const account = 'f'.repeat(32);
+		const now = Math.floor(Date.now() / 1000);
+
+		await env.STORE.put(account, JSON.stringify({
+			devices: ['phone'],
+			entitledAt: now - 86400,
+			registrations: { phone: { registeredAt: now - 86400 * 40, entitledAt: now - 86400 * 40, userAgent: null } },
+		}));
+
+		expect(await register(account, 'phone', now - 86400 * 45)).toBe(200);
+
+		const data = await env.STORE.get(account, { type: 'json' });
+		expect(data.entitledAt).toBe(now - 86400);
+		expect(data.registrations.phone.registeredAt).toBeGreaterThanOrEqual(now);
+		expect(data.registrations.phone.entitledAt).toBe(now - 86400 * 45);
 	});
 });
 
