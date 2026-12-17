@@ -136,6 +136,23 @@ describe('worker', () => {
 		expect(data.entitledAt).toBeGreaterThanOrEqual(now);
 		expect(data.entitledAt).toBeLessThan(now + 60);
 	});
+	it('keeps a fresh entitlement when another device registers at the same time', async () => {
+		const account = '1'.repeat(32);
+		const now = Math.floor(Date.now() / 1000);
+
+		await env.STORE.put(account, JSON.stringify({ devices: ['phone', 'tablet'], entitledAt: now - 86400 * 40 }));
+
+		const statuses = await Promise.all([
+			register(account, 'phone', now),
+			register(account, 'tablet', now - 86400 * 60),
+		]);
+
+		expect(statuses).toEqual([200, 200]);
+
+		const data = await env.STORE.get(account, { type: 'json' });
+		expect(data.entitledAt).toBeGreaterThanOrEqual(now);
+	});
+
 	it('records what each device sent when it registered', async () => {
 		const account = 'e'.repeat(32);
 		const now = Math.floor(Date.now() / 1000);
@@ -143,29 +160,42 @@ describe('worker', () => {
 		expect(await register(account, 'phone', now - 86400, 'Ruddarr/1100 CFNetwork/3826 Darwin/25.1.0')).toBe(201);
 		expect(await register(account, 'tablet', now - 86400 * 60, 'Ruddarr/1000 CFNetwork/3800 Darwin/25.0.0')).toBe(201);
 
+		const phone = await env.STORE.get(`registration:${account}:phone`, { type: 'json' });
+		const tablet = await env.STORE.get(`registration:${account}:tablet`, { type: 'json' });
+		expect(phone).toMatchObject({ entitledAt: now - 86400, userAgent: 'Ruddarr/1100 CFNetwork/3826 Darwin/25.1.0' });
+		expect(tablet).toMatchObject({ entitledAt: now - 86400 * 60, userAgent: 'Ruddarr/1000 CFNetwork/3800 Darwin/25.0.0' });
+		expect(tablet.registeredAt).toBeGreaterThanOrEqual(now);
+
 		const data = await env.STORE.get(account, { type: 'json' });
 		expect(data.entitledAt).toBe(now - 86400);
-		expect(data.registrations.phone).toMatchObject({ entitledAt: now - 86400, userAgent: 'Ruddarr/1100 CFNetwork/3826 Darwin/25.1.0' });
-		expect(data.registrations.tablet).toMatchObject({ entitledAt: now - 86400 * 60, userAgent: 'Ruddarr/1000 CFNetwork/3800 Darwin/25.0.0' });
-		expect(data.registrations.tablet.registeredAt).toBeGreaterThanOrEqual(now);
 	});
 
-	it('records a registration that changes nothing else', async () => {
+	it('records a registration without writing an unchanged account', async () => {
 		const account = 'f'.repeat(32);
 		const now = Math.floor(Date.now() / 1000);
+		const stored = { devices: ['phone'], entitledAt: now - 86400 };
 
-		await env.STORE.put(account, JSON.stringify({
-			devices: ['phone'],
-			entitledAt: now - 86400,
-			registrations: { phone: { registeredAt: now - 86400 * 40, entitledAt: now - 86400 * 40, userAgent: null } },
-		}));
+		await env.STORE.put(account, JSON.stringify(stored));
 
 		expect(await register(account, 'phone', now - 86400 * 45)).toBe(200);
 
+		expect(await env.STORE.get(account, { type: 'json' })).toEqual(stored);
+
+		const phone = await env.STORE.get(`registration:${account}:phone`, { type: 'json' });
+		expect(phone.registeredAt).toBeGreaterThanOrEqual(now);
+		expect(phone.entitledAt).toBe(now - 86400 * 45);
+	});
+
+	it('removes registrations stored in the account when it writes the account', async () => {
+		const account = '2'.repeat(32);
+		const now = Math.floor(Date.now() / 1000);
+
+		await env.STORE.put(account, JSON.stringify({ devices: ['phone'], entitledAt: now - 86400, registrations: { phone: {} } }));
+
+		expect(await register(account, 'phone', now)).toBe(200);
+
 		const data = await env.STORE.get(account, { type: 'json' });
-		expect(data.entitledAt).toBe(now - 86400);
-		expect(data.registrations.phone.registeredAt).toBeGreaterThanOrEqual(now);
-		expect(data.registrations.phone.entitledAt).toBe(now - 86400 * 45);
+		expect(data.registrations).toBeUndefined();
 	});
 });
 
