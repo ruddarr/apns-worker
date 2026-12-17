@@ -139,25 +139,31 @@ async function registerDevice(env, payload, userAgent) {
   const now = Math.floor(Date.now() / 1000)
   const devices = new Set(data.devices)
   const deviceRegistered = devices.has(payload.token)
+  const entitledAt = Math.min(Math.max(data.entitledAt ?? 0, payload.entitledAt ?? 0), now)
+  const entitledAtChanged = data.entitledAt !== entitledAt
 
-  devices.add(payload.token)
+  // write the account only when it changes, a write based on an older read
+  // can overwrite a newer `entitledAt` that another device just stored
+  if (! deviceRegistered || entitledAtChanged) {
+    devices.add(payload.token)
 
-  data.seenAt = now
-  data.entitledAt = Math.min(Math.max(data.entitledAt ?? 0, payload.entitledAt ?? 0), now)
-  data.devices = Array.from(devices)
+    data.seenAt = now
+    data.entitledAt = entitledAt
+    data.devices = Array.from(devices)
+
+    // stored here by #30, now under `registration:` keys
+    delete data.registrations
+
+    await env.STORE.put(payload.account, JSON.stringify(data))
+  }
 
   // what each device last sent, to tell a device that stopped registering
   // from one that registers with an old `entitledAt` when debugging a 402
-  data.registrations = {
-    ...data.registrations,
-    [payload.token]: {
-      registeredAt: now,
-      entitledAt: payload.entitledAt ?? null,
-      userAgent: userAgent?.slice(0, 200) ?? null,
-    },
-  }
-
-  await env.STORE.put(payload.account, JSON.stringify(data))
+  await env.STORE.put(`registration:${payload.account}:${payload.token}`, JSON.stringify({
+    registeredAt: now,
+    entitledAt: payload.entitledAt ?? null,
+    userAgent: userAgent?.slice(0, 200) ?? null,
+  }), { expirationTtl: 60 * 60 * 24 * 90 })
 
   return statusResponse(deviceRegistered ? 200 : 201)
 }
@@ -174,7 +180,6 @@ async function deregisterDevice(account, token, env) {
   if (devices.has(token)) {
     devices.delete(token)
     data.devices = Array.from(devices)
-    delete data.registrations?.[token]
 
     await env.STORE.put(account, JSON.stringify(data))
   }
